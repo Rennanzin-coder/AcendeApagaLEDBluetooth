@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Controle ESP32-C3 BLE</title>
+  <style>
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body {
+      margin: 0; min-height: 100vh; display: flex; flex-direction: column;
+      align-items: center; justify-content: center; background: #0f172a; color: #f8fafc;
+    }
+    .card {
+      background: #1e293b; padding: 2rem; border-radius: 20px; width: 90%; max-width: 340px;
+      text-align: center; box-shadow: 0 20px 35px rgba(0,0,0,0.4);
+    }
+    h1 { font-size: 1.25rem; margin: 0 0 0.5rem; }
+    .status { font-size: 0.9rem; color: #94a3b8; margin-bottom: 1.5rem; }
+    .status.online { color: #38bdf8; font-weight: 600; }
+
+    /* Interruptor gráfico estilo tecla */
+    .switch-wrapper { margin: 1.5rem auto; }
+    .rocker {
+      width: 110px; height: 170px; margin: 0 auto; border-radius: 16px;
+      background: #0f172a; padding: 10px; border: 2px solid #334155;
+      cursor: pointer; transition: all 0.25s ease; display: flex; flex-direction: column;
+    }
+    .rocker.disabled { opacity: 0.4; pointer-events: none; }
+    .rocker-half {
+      flex: 1; display: flex; align-items: center; justify-content: center;
+      font-weight: 700; font-size: 0.95rem; border-radius: 10px; transition: all 0.2s;
+      color: #64748b;
+    }
+    /* Estado LIGADO */
+    .rocker.on { border-color: #38bdf8; box-shadow: 0 0 25px rgba(56, 189, 248, 0.35); }
+    .rocker.on .top { background: #0284c7; color: #ffffff; box-shadow: inset 0 2px 6px rgba(255,255,255,0.3); }
+    /* Estado DESLIGADO */
+    .rocker:not(.on) .bottom { background: #334155; color: #e2e8f0; }
+
+    button.connect-btn {
+      width: 100%; padding: 0.85rem; border: none; border-radius: 12px;
+      background: #2563eb; color: white; font-size: 1rem; font-weight: 600;
+      cursor: pointer; transition: background 0.2s;
+    }
+    button.connect-btn:hover { background: #1d4ed8; }
+    button.connect-btn.disconnect { background: #dc2626; }
+    .esp-reply { margin-top: 1rem; font-size: 0.85rem; color: #cbd5e1; min-height: 1.2em; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>ESP32-C3 Super Mini</h1>
+    <div id="status" class="status">Desconectado</div>
+
+    <div class="switch-wrapper">
+      <div id="switchBtn" class="rocker disabled" role="button" aria-label="Interruptor LED">
+        <div class="rocker-half top">ON</div>
+        <div class="rocker-half bottom">OFF</div>
+      </div>
+    </div>
+
+    <button id="connectBtn" class="connect-btn">Conectar via Bluetooth</button>
+    <div id="espReply" class="esp-reply"></div>
+  </div>
+
+  <script>
+    // UUIDs do serviço Nordic UART em letras minúsculas (exigência da Web Bluetooth API)
+    const SERVICE_UUID = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
+    const RX_UUID      = '6e400002-b5a3-f393-e0a9-e50e24dcca9e';
+    const TX_UUID      = '6e400003-b5a3-f393-e0a9-e50e24dcca9e';
+
+    let device, rxCharacteristic;
+    let ledLigado = false;
+
+    const connectBtn = document.getElementById('connectBtn');
+    const switchBtn  = document.getElementById('switchBtn');
+    const statusEl   = document.getElementById('status');
+    const replyEl    = document.getElementById('espReply');
+
+    connectBtn.addEventListener('click', async () => {
+      if (device && device.gatt.connected) {
+        device.gatt.disconnect();
+        return;
+      }
+
+      try {
+        statusEl.textContent = 'Procurando placa...';
+        device = await navigator.bluetooth.requestDevice({
+          filters: [{ name: 'ESP32-C3-LED' }],
+          optionalServices: [SERVICE_UUID]
+        });
+
+        device.addEventListener('gattserverdisconnected', aoDesconectar);
+
+        const server  = await device.gatt.connect();
+        const service = await server.getPrimaryService(SERVICE_UUID);
+        rxCharacteristic = await service.getCharacteristic(RX_UUID);
+
+        // Escuta as respostas enviadas pelo ESP32
+        const txCharacteristic = await service.getCharacteristic(TX_UUID);
+        await txCharacteristic.startNotifications();
+        txCharacteristic.addEventListener('characteristicvaluechanged', (e) => {
+          const texto = new TextDecoder().decode(e.target.value).trim();
+          replyEl.textContent = `ESP32 respondeu: ${texto}`;
+        });
+
+        statusEl.textContent = 'Conectado a ESP32-C3-LED';
+        statusEl.classList.add('online');
+        switchBtn.classList.remove('disabled');
+        connectBtn.textContent = 'Desconectar';
+        connectBtn.classList.add('disconnect');
+      } catch (err) {
+        statusEl.textContent = 'Conexão cancelada ou falhou';
+        console.error(err);
+      }
+    });
+
+    switchBtn.addEventListener('click', async () => {
+      if (!rxCharacteristic) return;
+
+      ledLigado = !ledLigado;
+      const comando = ledLigado ? '1' : '0';
+
+      try {
+        const dados = new TextEncoder().encode(comando);
+        await rxCharacteristic.writeValue(dados);
+        switchBtn.classList.toggle('on', ledLigado);
+      } catch (err) {
+        replyEl.textContent = 'Erro ao enviar comando';
+        console.error(err);
+      }
+    });
+
+    function aoDesconectar() {
+      ledLigado = false;
+      switchBtn.classList.remove('on');
+      switchBtn.classList.add('disabled');
+      statusEl.textContent = 'Desconectado';
+      statusEl.classList.remove('online');
+      connectBtn.textContent = 'Conectar via Bluetooth';
+      connectBtn.classList.remove('disconnect');
+      replyEl.textContent = '';
+    }
+  </script>
+</body>
+</html>
